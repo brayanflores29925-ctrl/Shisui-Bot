@@ -1437,7 +1437,8 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
         if (!results.items || results.items.length === 0) { await responder('❌ No encontré resultados.'); break; }
         
         const v = results.items[0];
-        const url = String('https://www.youtube.com/watch?v=' + v.id);
+        const videoId = typeof v.id === 'string' ? v.id : (v.id?.videoId || v.videoId || v.id?.id);
+        const url = String('https://www.youtube.com/watch?v=' + videoId);
         const title = v.title;
         const channel = v.channelTitle;
         const duration = v.length ? v.length.text : 'Desconocido';
@@ -1497,7 +1498,8 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
         if (!results.items || results.items.length === 0) { await responder('❌ No encontré resultados.'); break; }
         
         const v = results.items[0];
-        const url = String('https://www.youtube.com/watch?v=' + v.id);
+        const videoId = typeof v.id === 'string' ? v.id : (v.id?.videoId || v.videoId || v.id?.id);
+        const url = String('https://www.youtube.com/watch?v=' + videoId);
         const title = v.title;
         const channel = v.channelTitle;
         const duration = v.length ? v.length.text : 'Desconocido';
