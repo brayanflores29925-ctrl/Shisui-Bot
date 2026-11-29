@@ -1,3 +1,35 @@
+
+// --- FUNCIONES RESTAURADAS ---
+function calcularSimilitud(a, b) {
+  const m = Array.from({ length: b.length + 1 }, () => Array(a.length + 1).fill(0));
+  for (let i = 0; i <= b.length; i++) m[i][0] = i;
+  for (let j = 0; j <= a.length; j++) m[0][j] = j;
+  for (let i = 1; i <= b.length; i++) {
+    for (let j = 1; j <= a.length; j++) {
+      m[i][j] = b[i - 1] === a[j - 1] ? m[i - 1][j - 1] : Math.min(m[i - 1][j - 1] + 1, Math.min(m[i][j - 1] + 1, m[i - 1][j] + 1));
+    }
+  }
+  return m[b.length][a.length];
+}
+
+function getActividadDB() {
+  const fs = require('fs');
+  try { return JSON.parse(fs.readFileSync('./actividad.json', 'utf8')); } catch { return {}; }
+}
+function saveActividadDB(db) {
+  const fs = require('fs');
+  fs.writeFileSync('./actividad.json', JSON.stringify(db, null, 2));
+}
+function getRespuestasDB() {
+  const fs = require('fs');
+  try { return JSON.parse(fs.readFileSync('./respuestas.json', 'utf8')); } catch { return {}; }
+}
+function saveRespuestasDB(db) {
+  const fs = require('fs');
+  fs.writeFileSync('./respuestas.json', JSON.stringify(db, null, 2));
+}
+// -----------------------------
+
 if (!process.env.BOT_CHILD && !process.env.BOT_LOOP) {
   // Supervisor: mantiene vivo el bot y lo reinicia solo, sin depender del hosting
   const { spawn } = require('child_process')
@@ -736,6 +768,8 @@ sock.ev.on('group-participants.update', async (update) => {
 // --------------------------------------------------
 
 sock.ev.on('messages.upsert', async ({ messages }) => {
+  const m = messages[0]
+  if (!m?.message) return
 
   // --- FILTRO GLOBAL DE SUBBOTS ---
   try {
@@ -1045,8 +1079,6 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
   }
   // --- FIN FILTROS ANTI-* ---
 
-    const m = messages[0]
-    if (!m?.message) return
     if (process.env.DEBUG_MSG) console.log('[msg]', m.key.remoteJid, 'fromMe=' + !!m.key.fromMe, 'part=' + (m.key.participant || '-'), Object.keys(m.message).join(','))
     m.__sub = esSub
     if (m.key.remoteJid.endsWith('@g.us') && !m.key.fromMe) {
@@ -1141,6 +1173,7 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
     const cuerpo = soloMenu ? textoLimpio : coincidePrefijo[2].trim()
     const [cmd, ...args] = cuerpo.split(/\s+/)
     const comando = sinTildes(cmd)
+    const prefijo = soloMenu ? '#' : coincidePrefijo[1]
     const jid = m.key.remoteJid
     let marcaFinal = null
     const reaccionar = e => sock.sendMessage(jid, { react: { text: e, key: m.key } }).catch(() => {})
@@ -1175,41 +1208,6 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
     }
     const conocido = COMANDOS.has(comando)
     if (conocido) await reaccionar('⏳')
-
-    
-    // --- FILTRO INTELIGENTE DE COMANDOS ---
-    if (global.listaComandos && comando && !COMANDOS.has(comando) && !global.listaComandos.includes(comando)) {
-      let sugerencia = '';
-      let menorDistancia = 3;
-      const comandoMalEscrito = comando.toLowerCase().trim();
-      if (comandoMalEscrito.length > 1) {
-        for (const comandoValido of global.listaComandos) {
-          const distancia = calcularSimilitud(comandoMalEscrito, comandoValido);
-          if (distancia < menorDistancia && distancia > 0) {
-            menorDistancia = distancia;
-            sugerencia = comandoValido;
-          }
-        }
-      }
-      
-      if (sugerencia) {
-        
-        try {
-          if (sugerencia) {
-            await responder(`❌ El comando *${comando}* no existe.\n\n💡 ¿Quizás quisiste decir *${prefijo}${sugerencia}*?`);
-          } else {
-            await responder(`❌ Lo siento, el comando *${comando}* no está disponible.\n📋 Usa ${prefijo}menu para ver los comandos.`);
-          }
-        } catch (err) {
-          console.log('Error en sugerencia:', err.message);
-          await responder('❌ Ese comando no existe.');
-        }
-      } else {
-        await responder(`❌ Lo siento, el comando *${comando}* no está disponible.\n📋 Usa ${prefijo}menu para ver los comandos.`);
-      }
-      return; // Detiene la ejecución para que no llegue al switch
-    }
-    // --------------------------------------
 
     
     // --- GUARDIÁN INTELIGENTE DE COMANDOS ---

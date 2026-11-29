@@ -33,3 +33,7 @@ tmp-ytdlp/
 
 .env
 buscar-limites.json
+
+sesion/
+sesion_respaldo/
+.env
