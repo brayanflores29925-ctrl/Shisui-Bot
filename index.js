@@ -392,6 +392,37 @@ if (connection === 'open') {
       try {
         const botNumber = sock.user.id.split(':')[0];
         const fs2 = require('fs');
+
+// --- FUNCIONES RESTAURADAS ---
+function calcularSimilitud(a, b) {
+  const m = Array.from({ length: b.length + 1 }, () => Array(a.length + 1).fill(0));
+  for (let i = 0; i <= b.length; i++) m[i][0] = i;
+  for (let j = 0; j <= a.length; j++) m[0][j] = j;
+  for (let i = 1; i <= b.length; i++) {
+    for (let j = 1; j <= a.length; j++) {
+      m[i][j] = b[i - 1] === a[j - 1] ? m[i - 1][j - 1] : Math.min(m[i - 1][j - 1] + 1, Math.min(m[i][j - 1] + 1, m[i - 1][j] + 1));
+    }
+  }
+  return m[b.length][a.length];
+}
+function getActividadDB() {
+  const fs = require('fs');
+  try { return JSON.parse(fs.readFileSync('./actividad.json', 'utf8')); } catch { return {}; }
+}
+function saveActividadDB(db) {
+  const fs = require('fs');
+  fs.writeFileSync('./actividad.json', JSON.stringify(db, null, 2));
+}
+function getRespuestasDB() {
+  const fs = require('fs');
+  try { return JSON.parse(fs.readFileSync('./respuestas.json', 'utf8')); } catch { return {}; }
+}
+function saveRespuestasDB(db) {
+  const fs = require('fs');
+  fs.writeFileSync('./respuestas.json', JSON.stringify(db, null, 2));
+}
+// -----------------------------
+
         let bienvenidos = {};
         try { bienvenidos = JSON.parse(fs2.readFileSync('./subbots_welcomed.json', 'utf8')); } catch { bienvenidos = {}; }
         
@@ -1349,7 +1380,7 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
 
         const filePath = '/tmp/audio_corto_' + Date.now() + '.m4a';
         // Descargamos y recortamos a 3 segundos exactos
-        await execAsync('yt-dlp --extractor-args "youtube:player_client=android" -f 140/bestaudio[ext=m4a]/bestaudio -o - "' + url + '" | ffmpeg -y -i pipe:0 -t 3 -c copy "' + filePath + '"', { timeout: 60000 });
+        await execAsync('yt-dlp --extractor-args "youtube:player_client=android" -f 140/bestaudio[ext=m4a]/bestaudio -o - "' + String(url) + '" | ffmpeg -y -i pipe:0 -t 3 -c copy "' + filePath + '"', { timeout: 60000 });
 
         if (!fs2.existsSync(filePath)) { await responder('❌ No se pudo obtener el audio.'); break; }
         
@@ -1406,11 +1437,11 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
         if (!results.items || results.items.length === 0) { await responder('❌ No encontré resultados.'); break; }
         
         const v = results.items[0];
-        const url = 'https://www.youtube.com/watch?v=' + v.id;
+        const url = String('https://www.youtube.com/watch?v=' + v.id);
         const title = v.title;
         const channel = v.channelTitle;
         const duration = v.length ? v.length.text : 'Desconocido';
-        const thumb = v.thumbnail ? (v.thumbnail.url || v.thumbnail) : null;
+        const thumb = v.thumbnail ? String(v.thumbnail.url || v.thumbnail) : null;
 
         const txt = '➩ Audio › *' + title + '*\n\n❖ Canal › *' + channel + '*\n⧖ Duración › *' + duration + '*\n⏳ Descargando audio...';
         if (thumb) await sock.sendMessage(jid, { image: { url: thumb }, caption: txt }, { quoted: m });
@@ -1422,7 +1453,7 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
         try {
            const controller = new AbortController();
            const timeoutId = setTimeout(() => controller.abort(), 12000);
-           const res = await fetch('https://api.paxsenix.biz.id/dl/ytmp3?url=' + encodeURIComponent(url), { signal: controller.signal });
+           const res = await fetch('https://api.paxsenix.biz.id/dl/ytmp3?url=' + encodeURIComponent(String(url)), { signal: controller.signal });
            clearTimeout(timeoutId);
            const json = await res.json();
            if (json.status && json.result && json.result.download) {
@@ -1466,11 +1497,11 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
         if (!results.items || results.items.length === 0) { await responder('❌ No encontré resultados.'); break; }
         
         const v = results.items[0];
-        const url = 'https://www.youtube.com/watch?v=' + v.id;
+        const url = String('https://www.youtube.com/watch?v=' + v.id);
         const title = v.title;
         const channel = v.channelTitle;
         const duration = v.length ? v.length.text : 'Desconocido';
-        const thumb = v.thumbnail ? (v.thumbnail.url || v.thumbnail) : null;
+        const thumb = v.thumbnail ? String(v.thumbnail.url || v.thumbnail) : null;
 
         const txt = '➩ Video › *' + title + '*\n\n❖ Canal › *' + channel + '*\n⧖ Duración › *' + duration + '*\n⏳ Descargando video...';
         if (thumb) await sock.sendMessage(jid, { image: { url: thumb }, caption: txt }, { quoted: m });
@@ -1480,7 +1511,7 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
         
         // API 1: PAXSENIX
         try {
-           const res = await fetch('https://api.paxsenix.biz.id/dl/ytmp4?url=' + encodeURIComponent(url));
+           const res = await fetch('https://api.paxsenix.biz.id/dl/ytmp4?url=' + encodeURIComponent(String(url)));
            const json = await res.json();
            if (json.status && json.result && json.result.download) {
                const r = await fetch(json.result.download);
@@ -1508,7 +1539,7 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
              const execAsync = promisify(exec);
              const fs2 = require('fs');
              const p = '/tmp/vid_' + Date.now() + '.mp4';
-             await execAsync('yt-dlp --extractor-args "youtube:player_client=web_embedded,android" -f "bv*+ba/b" --merge-output-format mp4 -o "' + p + '" "' + url + '"', {timeout: 60000});
+             await execAsync('yt-dlp --extractor-args "youtube:player_client=web_embedded,android" -f "bv*+ba/b" --merge-output-format mp4 -o "' + p + '" "' + String(url) + '"', {timeout: 60000});
              if (fs2.existsSync(p)) { bufferFinal = fs2.readFileSync(p); fs2.unlinkSync(p); }
            } catch(e) { console.log('Fallo API 3 yt-dlp Video'); }
         }
@@ -1544,7 +1575,7 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
 
         // API 1: BetaBotz
         try {
-          const res = await fetch('https://api.betabotz.eu.org/api/download/fbdown?url=' + encodeURIComponent(url));
+          const res = await fetch('https://api.betabotz.eu.org/api/download/fbdown?url=' + encodeURIComponent(String(url)));
           const json = await res.json();
           if (json.status && json.result && (json.result.hd || json.result.sd)) {
             const r = await fetch(json.result.hd || json.result.sd);
@@ -1555,7 +1586,7 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
         // API 2: Nexoracle
         if (!bufferFinal) {
            try {
-             const res = await fetch('https://api.nexoracle.com/downloader/facebook?url=' + encodeURIComponent(url));
+             const res = await fetch('https://api.nexoracle.com/downloader/facebook?url=' + encodeURIComponent(String(url)));
              const json = await res.json();
              if (json.status && json.result && json.result.url) {
                const r = await fetch(json.result.url);
@@ -1567,7 +1598,7 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
         // API 3: Paxsenix
         if (!bufferFinal) {
            try {
-             const res = await fetch('https://api.paxsenix.biz.id/dl/facebook?url=' + encodeURIComponent(url));
+             const res = await fetch('https://api.paxsenix.biz.id/dl/facebook?url=' + encodeURIComponent(String(url)));
              const json = await res.json();
              if (json.status && json.result && (json.result.video_hd || json.result.video_sd)) {
                const r = await fetch(json.result.video_hd || json.result.video_sd);
