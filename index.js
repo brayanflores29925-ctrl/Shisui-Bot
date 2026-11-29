@@ -1,41 +1,9 @@
-
-// --- FUNCIONES RESTAURADAS ---
-function calcularSimilitud(a, b) {
-  const m = Array.from({ length: b.length + 1 }, () => Array(a.length + 1).fill(0));
-  for (let i = 0; i <= b.length; i++) m[i][0] = i;
-  for (let j = 0; j <= a.length; j++) m[0][j] = j;
-  for (let i = 1; i <= b.length; i++) {
-    for (let j = 1; j <= a.length; j++) {
-      m[i][j] = b[i - 1] === a[j - 1] ? m[i - 1][j - 1] : Math.min(m[i - 1][j - 1] + 1, Math.min(m[i][j - 1] + 1, m[i - 1][j] + 1));
-    }
-  }
-  return m[b.length][a.length];
-}
-
-function getActividadDB() {
-  const fs = require('fs');
-  try { return JSON.parse(fs.readFileSync('./actividad.json', 'utf8')); } catch { return {}; }
-}
-function saveActividadDB(db) {
-  const fs = require('fs');
-  fs.writeFileSync('./actividad.json', JSON.stringify(db, null, 2));
-}
-function getRespuestasDB() {
-  const fs = require('fs');
-  try { return JSON.parse(fs.readFileSync('./respuestas.json', 'utf8')); } catch { return {}; }
-}
-function saveRespuestasDB(db) {
-  const fs = require('fs');
-  fs.writeFileSync('./respuestas.json', JSON.stringify(db, null, 2));
-}
-// -----------------------------
-
 if (!process.env.BOT_CHILD && !process.env.BOT_LOOP) {
   // Supervisor: mantiene vivo el bot y lo reinicia solo, sin depender del hosting
   const { spawn } = require('child_process')
 
 // Pre-cargando modelo NSFW para que la primera detección sea rápida
-// Carga automática del modelo NSFW desactivada para ahorrar RAM.
+// APAGADO try { require('./nsfw').cargarModelo().catch(e => console.log('[antiporno] No se pudo cargar modelo:', e.message)) } catch (e) { console.log('[antiporno] nsfw.js no cargó:', e.message) }
   const supFs = require('fs')
   const supPath = require('path')
   let hijo = null
@@ -127,7 +95,7 @@ const { textoAVoz } = require('./voz')
 const { informacion, descargar, bajarMedia, buscarImagenes } = require('./descargas')
 const { registrarGrupo, revisarRegistros } = require('./registro-grupos')
 const racha = require('./racha')
-const antiporno = require('./antiporno')
+const antiporno = { procesar: async () => false } // APAGADO
 
 async function consultarGroq(pregunta) {
   if (!groq) throw new Error('Falta configurar GROQ_API_KEY')
@@ -392,7 +360,34 @@ async function iniciar(opciones = {}) {
   }
 
   sock.ev.on('connection.update', ({ connection, lastDisconnect }) => {
-    if (connection === 'open') {
+    
+// --- NATIVE ANTIDELETE LISTENER ---
+sock.ev.on('messages.update', async (updates) => {
+  for (const update of updates) {
+    // Si el mensaje fue revocado (eliminado para todos)
+    if (update.update.message === null) {
+      try {
+        const jid = update.key.remoteJid;
+        const id = update.key.id;
+        if (global.msgCache && global.msgCache[jid] && global.msgCache[jid][id]) {
+          const msgOriginal = global.msgCache[jid][id];
+          
+          // Preparar el mensaje para reenviar
+          const tipo = Object.keys(msgOriginal.message)[0];
+          let textoAviso = '🗑️ *MENSAJE ELIMINADO DETECTADO*\n\n';
+          if (msgOriginal.message.conversation) textoAviso += msgOriginal.message.conversation;
+          else if (msgOriginal.message.extendedTextMessage) textoAviso += msgOriginal.message.extendedTextMessage.text;
+          else textoAviso += 'El usuario intentó borrar un mensaje multimedia (foto/video/audio).';
+          
+          await sock.sendMessage(jid, { text: textoAviso + '\n\n👤 De: @' + (update.key.participant || jid).split('@')[0], mentions: [update.key.participant || jid] });
+        }
+      } catch(e) { console.log('Error antidelete:', e.message); }
+    }
+  }
+});
+// ----------------------------------
+
+if (connection === 'open') {
       // --- BIENVENIDA SUBBOT (SIN SPAM) ---
       try {
         const botNumber = sock.user.id.split(':')[0];
@@ -768,8 +763,21 @@ sock.ev.on('group-participants.update', async (update) => {
 // --------------------------------------------------
 
 sock.ev.on('messages.upsert', async ({ messages }) => {
-  const m = messages[0]
-  if (!m?.message) return
+
+  // --- NATIVE ANTIDELETE STORE ---
+  try {
+    const msg = messages[0];
+    if (msg.message && !msg.key.fromMe) {
+      const jid = msg.key.remoteJid;
+      if (!global.msgCache[jid]) global.msgCache[jid] = {};
+      global.msgCache[jid][msg.key.id] = msg;
+      // Limitar caché a 100 mensajes por grupo para no saturar la RAM
+      const keys = Object.keys(global.msgCache[jid]);
+      if (keys.length > 100) delete global.msgCache[jid][keys[0]];
+    }
+  } catch(e) {}
+  // -------------------------------
+
 
   // --- FILTRO GLOBAL DE SUBBOTS ---
   try {
@@ -915,7 +923,7 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
 
   // --- DETECCIÓN ANTIPORNO AUTOMÁTICA ---
   try {
-    if (false && global.antiPorno && !m.key.fromMe) {
+    if (global.antiPorno && !m.key.fromMe) {
       const { downloadMediaMessage } = require('@whiskeysockets/baileys')
       let innerMsg = m.message || {}
       if (innerMsg.ephemeralMessage) innerMsg = innerMsg.ephemeralMessage.message || {}
@@ -1079,6 +1087,8 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
   }
   // --- FIN FILTROS ANTI-* ---
 
+    const m = messages[0]
+    if (!m?.message) return
     if (process.env.DEBUG_MSG) console.log('[msg]', m.key.remoteJid, 'fromMe=' + !!m.key.fromMe, 'part=' + (m.key.participant || '-'), Object.keys(m.message).join(','))
     m.__sub = esSub
     if (m.key.remoteJid.endsWith('@g.us') && !m.key.fromMe) {
@@ -1110,21 +1120,6 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
       m.message.imageMessage?.caption ||
       m.message.videoMessage?.caption ||
       ''
-
-
-    // FIX_EMERGENCIA_ANTES_DE_FILTROS
-    const ordenFix = texto.trim().match(/^(?:[!#./]\\s*)?(fix|actualizar|update)(?:\\s+(.*))?$/i)
-    if (ordenFix) {
-      if (!esDueno(m)) {
-        await sock.sendMessage(m.key.remoteJid, { text: '⛔ Solo el dueño puede actualizar el bot.' }, { quoted: m })
-        return
-      }
-      const jidFix = m.key.remoteJid
-      const argsFix = (ordenFix[2] || '').trim().split(/\\s+/).filter(Boolean)
-      const responderFix = async t => sock.sendMessage(jidFix, { text: String(t) }, { quoted: m })
-      await fixcmd.ejecutar({ sock, m, jid: jidFix, args: argsFix, responder: responderFix, esDueno: true })
-      return
-    }
 
     if (await antiporno.procesar(sock, m, texto, esAdmin, downloadMediaMessage)) return
 
@@ -1173,7 +1168,6 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
     const cuerpo = soloMenu ? textoLimpio : coincidePrefijo[2].trim()
     const [cmd, ...args] = cuerpo.split(/\s+/)
     const comando = sinTildes(cmd)
-    const prefijo = soloMenu ? '#' : coincidePrefijo[1]
     const jid = m.key.remoteJid
     let marcaFinal = null
     const reaccionar = e => sock.sendMessage(jid, { react: { text: e, key: m.key } }).catch(() => {})
@@ -1208,6 +1202,41 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
     }
     const conocido = COMANDOS.has(comando)
     if (conocido) await reaccionar('⏳')
+
+    
+    // --- FILTRO INTELIGENTE DE COMANDOS ---
+    if (global.listaComandos && comando && !COMANDOS.has(comando) && !global.listaComandos.includes(comando)) {
+      let sugerencia = '';
+      let menorDistancia = 3;
+      const comandoMalEscrito = comando.toLowerCase().trim();
+      if (comandoMalEscrito.length > 1) {
+        for (const comandoValido of global.listaComandos) {
+          const distancia = calcularSimilitud(comandoMalEscrito, comandoValido);
+          if (distancia < menorDistancia && distancia > 0) {
+            menorDistancia = distancia;
+            sugerencia = comandoValido;
+          }
+        }
+      }
+      
+      if (sugerencia) {
+        
+        try {
+          if (sugerencia) {
+            await responder(`❌ El comando *${comando}* no existe.\n\n💡 ¿Quizás quisiste decir *${prefijo}${sugerencia}*?`);
+          } else {
+            await responder(`❌ Lo siento, el comando *${comando}* no está disponible.\n📋 Usa ${prefijo}menu para ver los comandos.`);
+          }
+        } catch (err) {
+          console.log('Error en sugerencia:', err.message);
+          await responder('❌ Ese comando no existe.');
+        }
+      } else {
+        await responder(`❌ Lo siento, el comando *${comando}* no está disponible.\n📋 Usa ${prefijo}menu para ver los comandos.`);
+      }
+      return; // Detiene la ejecución para que no llegue al switch
+    }
+    // --------------------------------------
 
     
     // --- GUARDIÁN INTELIGENTE DE COMANDOS ---
@@ -1248,154 +1277,16 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
     
     switch (comando) {
 
-    // ==========================================
-    // DESCARGAS BLINDADAS CON TIEMPO LÍMITE (TIMEOUT)
-    // ==========================================
-    case 'play': case 'play2': case 'spotify': case 'sp': {
+    case 'menu': {
       try {
-        const query = cuerpo.slice(cmd.length).trim();
-        if (!query) { await responder('Uso: #' + cmd + ' <nombre>'); break; }
-        
-        // Reacción inicial
-        try { await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }); } catch (e) {}
-
-        const Youtube = require('youtube-search-api');
-        const results = await Youtube.GetListByKeyword(query, false, 1);
-        if (!results.items || results.items.length === 0) { 
-            await responder('❌ No encontré resultados.'); 
-            break; 
-        }
-        
-        const v = results.items[0];
-        const url = 'https://www.youtube.com/watch?v=' + v.id;
-        const title = v.title;
-        const channel = v.channelTitle;
-        const duration = v.length ? v.length.text : 'Desconocido';
-        const thumb = v.thumbnail ? (v.thumbnail.url || v.thumbnail) : null;
-
-        // Enviar Tarjeta
-        const txt = '➩ Audio › *' + title + '*\n\n❖ Canal › *' + channel + '*\n⧖ Duración › *' + duration + '*\n⏳ Descargando audio, espera...';
-        if (thumb) await sock.sendMessage(jid, { image: { url: thumb }, caption: txt }, { quoted: m });
-        else await sock.sendMessage(jid, { text: txt }, { quoted: m });
-
-        let bufferFinal = null;
-        let exito = false;
-
-        // INTENTO 1: API PAXSENIX con Timeout de 12 segundos
-        try {
-           const controller = new AbortController();
-           const timeoutId = setTimeout(() => controller.abort(), 12000);
-           
-           const res = await fetch('https://api.paxsenix.biz.id/dl/ytmp3?url=' + encodeURIComponent(url), { signal: controller.signal });
-           clearTimeout(timeoutId);
-           
-           const json = await res.json();
-           if (json.status && json.result && json.result.download) {
-               const r = await fetch(json.result.download);
-               bufferFinal = Buffer.from(await r.arrayBuffer());
-               exito = true;
-           }
-        } catch(e) { console.log('Fallo Paxsenix audio:', e.message); }
-
-        // INTENTO 2: YT-DLP (Solo si la API falló)
-        if (!exito) {
-           try {
-             const { exec } = require('child_process');
-             const { promisify } = require('util');
-             const execAsync = promisify(exec);
-             const fs2 = require('fs');
-             const p = '/tmp/aud_' + Date.now() + '.m4a';
-             await execAsync('yt-dlp --extractor-args "youtube:player_client=android" -f 140/bestaudio[ext=m4a]/bestaudio -o "' + p + '" "' + url + '"', {timeout: 25000});
-             if (fs2.existsSync(p)) { bufferFinal = fs2.readFileSync(p); fs2.unlinkSync(p); exito = true; }
-           } catch(e) { console.log('Fallo yt-dlp audio:', e.message); }
-        }
-
-        // ENVIAR RESULTADO
-        if (exito && bufferFinal && bufferFinal.length > 5000) {
-          await sock.sendMessage(jid, { audio: bufferFinal, mimetype: 'audio/mp4' }, { quoted: m });
-          try { await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }); } catch (e) {}
-        } else {
-          await responder('❌ No se pudo descargar el audio (los servidores fallaron).');
-          try { await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }); } catch (e) {}
-        }
-      } catch (e) { console.log('Error play:', e.message); }
+        const nsfw = nsfwActivo(jid);
+        await responder(menuActual(nsfw));
+      } catch (e) {
+        console.log('Error mostrando menú:', e.message);
+        await responder('❌ No se pudo mostrar el menú.');
+      }
       break;
     }
-
-    case 'playvideo': case 'video': case 'v': {
-      try {
-        const query = cuerpo.slice(cmd.length).trim();
-        if (!query) { await responder('Uso: #' + cmd + ' <nombre>'); break; }
-        
-        try { await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }); } catch (e) {}
-
-        const Youtube = require('youtube-search-api');
-        const results = await Youtube.GetListByKeyword(query, false, 1);
-        if (!results.items || results.items.length === 0) { 
-            await responder('❌ No encontré resultados.'); 
-            break; 
-        }
-        
-        const v = results.items[0];
-        const url = 'https://www.youtube.com/watch?v=' + v.id;
-        const title = v.title;
-        const channel = v.channelTitle;
-        const duration = v.length ? v.length.text : 'Desconocido';
-        const thumb = v.thumbnail ? (v.thumbnail.url || v.thumbnail) : null;
-
-        const txt = '➩ Video › *' + title + '*\n\n❖ Canal › *' + channel + '*\n⧖ Duración › *' + duration + '*\n⏳ Descargando video, espera...';
-        if (thumb) await sock.sendMessage(jid, { image: { url: thumb }, caption: txt }, { quoted: m });
-        else await sock.sendMessage(jid, { text: txt }, { quoted: m });
-
-        let bufferFinal = null;
-        let exito = false;
-
-        // INTENTO 1: API PAXSENIX con Timeout de 15 segundos
-        try {
-           const controller = new AbortController();
-           const timeoutId = setTimeout(() => controller.abort(), 15000);
-           
-           const res = await fetch('https://api.paxsenix.biz.id/dl/ytmp4?url=' + encodeURIComponent(url), { signal: controller.signal });
-           clearTimeout(timeoutId);
-           
-           const json = await res.json();
-           if (json.status && json.result && json.result.download) {
-               const r = await fetch(json.result.download);
-               bufferFinal = Buffer.from(await r.arrayBuffer());
-               exito = true;
-           }
-        } catch(e) { console.log('Fallo Paxsenix video:', e.message); }
-
-        // INTENTO 2: YT-DLP
-        if (!exito) {
-           try {
-             const { exec } = require('child_process');
-             const { promisify } = require('util');
-             const execAsync = promisify(exec);
-             const fs2 = require('fs');
-             const p = '/tmp/vid_' + Date.now() + '.mp4';
-             await execAsync('yt-dlp --extractor-args "youtube:player_client=web_embedded,android" -f "bv*+ba/b" --merge-output-format mp4 -o "' + p + '" "' + url + '"', {timeout: 40000});
-             if (fs2.existsSync(p)) { bufferFinal = fs2.readFileSync(p); fs2.unlinkSync(p); exito = true; }
-           } catch(e) { console.log('Fallo yt-dlp video:', e.message); }
-        }
-
-        // ENVIAR RESULTADO
-        if (exito && bufferFinal && bufferFinal.length > 5000) {
-          if (bufferFinal.length > 64 * 1024 * 1024) {
-            await responder('❌ El video supera los 64MB.');
-          } else {
-            await sock.sendMessage(jid, { video: bufferFinal, caption: '✅ ' + title }, { quoted: m });
-            try { await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }); } catch (e) {}
-          }
-        } else {
-          await responder('❌ No se pudo descargar el video (los servidores fallaron).');
-          try { await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }); } catch (e) {}
-        }
-      } catch (e) { console.log('Error video:', e.message); }
-      break;
-    }
-
-
 
     case 'mediafire': {
       try {
@@ -1588,6 +1479,154 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
 
 
 
+    case 'play': case 'play2': case 'spotify': case 'sp': {
+      try {
+        const query = cuerpo.slice(cmd.length).trim();
+        if (!query) { await responder('Uso: #' + cmd + ' <nombre>'); break; }
+        
+        try { await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }); } catch (e) {}
+
+        const Youtube = require('youtube-search-api');
+        const results = await Youtube.GetListByKeyword(query, false, 1);
+        if (!results.items || results.items.length === 0) { await responder('❌ No encontré resultados.'); break; }
+        
+        const v = results.items[0];
+        const url = 'https://www.youtube.com/watch?v=' + v.id;
+        const title = v.title;
+        const channel = v.channelTitle;
+        const duration = v.length ? v.length.text : 'Desconocido';
+        const thumb = v.thumbnail ? (v.thumbnail.url || v.thumbnail) : null;
+
+        const txt = '➩ Audio › *' + title + '*\n\n❖ Canal › *' + channel + '*\n⧖ Duración › *' + duration + '*\n⏳ Descargando audio...';
+        if (thumb) await sock.sendMessage(jid, { image: { url: thumb }, caption: txt }, { quoted: m });
+        else await sock.sendMessage(jid, { text: txt }, { quoted: m });
+
+        let bufferFinal = null;
+        
+        // API 1: PAXSENIX
+        try {
+           const res = await fetch('https://api.paxsenix.biz.id/dl/ytmp3?url=' + encodeURIComponent(url));
+           const json = await res.json();
+           if (json.status && json.result && json.result.download) {
+               const r = await fetch(json.result.download);
+               bufferFinal = Buffer.from(await r.arrayBuffer());
+           }
+        } catch(e) { console.log('Fallo API 1 Paxsenix'); }
+
+        // API 2: PRIMESAVE
+        if (!bufferFinal) {
+           try {
+             const downloader = require('primesave-dl');
+             const res = await downloader(url);
+             if (res.success && res.options) {
+               const opt = res.options.find(o => o.type === 'Audio');
+               if (opt && opt.url) { const r = await fetch(opt.url); bufferFinal = Buffer.from(await r.arrayBuffer()); }
+             }
+           } catch(e) { console.log('Fallo API 2 Primesave'); }
+        }
+
+        // API 3: YT-DLP
+        if (!bufferFinal) {
+           try {
+             const { exec } = require('child_process');
+             const { promisify } = require('util');
+             const execAsync = promisify(exec);
+             const fs2 = require('fs');
+             const p = '/tmp/aud_' + Date.now() + '.m4a';
+             await execAsync('yt-dlp --extractor-args "youtube:player_client=android" -f 140/bestaudio[ext=m4a]/bestaudio -o "' + p + '" "' + url + '"', {timeout: 40000});
+             if (fs2.existsSync(p)) { bufferFinal = fs2.readFileSync(p); fs2.unlinkSync(p); }
+           } catch(e) { console.log('Fallo API 3 yt-dlp'); }
+        }
+
+        if (bufferFinal && bufferFinal.length > 5000) {
+          await sock.sendMessage(jid, { audio: bufferFinal, mimetype: 'audio/mp4' }, { quoted: m });
+          try { await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }); } catch (e) {}
+        } else {
+          await responder('❌ No se pudo descargar el audio (todos los servidores fallaron).');
+        }
+      } catch (e) { console.log('Error play:', e.message); }
+      break;
+    }
+
+    // ==========================================
+    // DESCARGA DE VIDEO (MULTI-API RESCATE)
+    // ==========================================
+    case 'playvideo': case 'video': case 'v': {
+      try {
+        const query = cuerpo.slice(cmd.length).trim();
+        if (!query) { await responder('Uso: #' + cmd + ' <nombre>'); break; }
+        
+        try { await sock.sendMessage(jid, { react: { text: '⏳', key: m.key } }); } catch (e) {}
+
+        const Youtube = require('youtube-search-api');
+        const results = await Youtube.GetListByKeyword(query, false, 1);
+        if (!results.items || results.items.length === 0) { await responder('❌ No encontré resultados.'); break; }
+        
+        const v = results.items[0];
+        const url = 'https://www.youtube.com/watch?v=' + v.id;
+        const title = v.title;
+        const channel = v.channelTitle;
+        const duration = v.length ? v.length.text : 'Desconocido';
+        const thumb = v.thumbnail ? (v.thumbnail.url || v.thumbnail) : null;
+
+        const txt = '➩ Video › *' + title + '*\n\n❖ Canal › *' + channel + '*\n⧖ Duración › *' + duration + '*\n⏳ Descargando video...';
+        if (thumb) await sock.sendMessage(jid, { image: { url: thumb }, caption: txt }, { quoted: m });
+        else await sock.sendMessage(jid, { text: txt }, { quoted: m });
+
+        let bufferFinal = null;
+        
+        // API 1: PAXSENIX
+        try {
+           const res = await fetch('https://api.paxsenix.biz.id/dl/ytmp4?url=' + encodeURIComponent(url));
+           const json = await res.json();
+           if (json.status && json.result && json.result.download) {
+               const r = await fetch(json.result.download);
+               bufferFinal = Buffer.from(await r.arrayBuffer());
+           }
+        } catch(e) { console.log('Fallo API 1 Paxsenix Video'); }
+
+        // API 2: PRIMESAVE
+        if (!bufferFinal) {
+           try {
+             const downloader = require('primesave-dl');
+             const res = await downloader(url);
+             if (res.success && res.options) {
+               const opt = res.options.find(o => o.type === 'Video');
+               if (opt && opt.url) { const r = await fetch(opt.url); bufferFinal = Buffer.from(await r.arrayBuffer()); }
+             }
+           } catch(e) { console.log('Fallo API 2 Primesave Video'); }
+        }
+
+        // API 3: YT-DLP
+        if (!bufferFinal) {
+           try {
+             const { exec } = require('child_process');
+             const { promisify } = require('util');
+             const execAsync = promisify(exec);
+             const fs2 = require('fs');
+             const p = '/tmp/vid_' + Date.now() + '.mp4';
+             await execAsync('yt-dlp --extractor-args "youtube:player_client=web_embedded,android" -f "bv*+ba/b" --merge-output-format mp4 -o "' + p + '" "' + url + '"', {timeout: 60000});
+             if (fs2.existsSync(p)) { bufferFinal = fs2.readFileSync(p); fs2.unlinkSync(p); }
+           } catch(e) { console.log('Fallo API 3 yt-dlp Video'); }
+        }
+
+        if (bufferFinal && bufferFinal.length > 5000) {
+          if (bufferFinal.length > 64 * 1024 * 1024) {
+            await responder('❌ El video supera los 64MB.');
+          } else {
+            await sock.sendMessage(jid, { video: bufferFinal, caption: '✅ ' + title }, { quoted: m });
+            try { await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }); } catch (e) {}
+          }
+        } else {
+          await responder('❌ No se pudo descargar el video (todos los servidores fallaron).');
+        }
+      } catch (e) { console.log('Error video:', e.message); }
+      break;
+    }
+
+    // ==========================================
+    // DESCARGA DE FACEBOOK (3 APIS)
+    // ==========================================
     case 'facebook': case 'fb': {
       try {
         const url = cuerpo.slice(cmd.length).trim();
