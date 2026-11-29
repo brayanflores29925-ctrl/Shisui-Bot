@@ -999,93 +999,7 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
   }
   // --- FIN DETECCIÓN ANTIPORNO ---
 
-  // --- FILTROS ANTI-* ---
-  try {
-    if (m.key.remoteJid && m.key.remoteJid.endsWith('@g.us') && !m.key.fromMe) {
-      let innerA = m.message || {}
-      if (innerA.ephemeralMessage) innerA = innerA.ephemeralMessage.message || {}
-      if (innerA.viewOnceMessage) innerA = innerA.viewOnceMessage.message || {}
-      if (innerA.viewOnceMessageV2) innerA = innerA.viewOnceMessageV2.message || {}
-      if (innerA.documentWithCaptionMessage) innerA = innerA.documentWithCaptionMessage.message || {}
-
-      const senderA = m.key.participant || m.key.remoteJid
-      const senderNumA = senderA.split('@')[0].split(':')[0]
-
-      if (global.antiaudio && innerA.audioMessage) {
-        try {
-          await sock.sendMessage(m.key.remoteJid, { delete: m.key })
-          await sock.sendMessage(m.key.remoteJid, { text: '🔇 Audio eliminado por AntiAudio.' }, { quoted: m })
-        } catch (e) {}
-        return
-      }
-
-      if (global.antivideos && innerA.videoMessage) {
-        try {
-          await sock.sendMessage(m.key.remoteJid, { delete: m.key })
-          await sock.sendMessage(m.key.remoteJid, { text: '🎬 Video eliminado por AntiVideos.' }, { quoted: m })
-        } catch (e) {}
-        return
-      }
-
-      if (global.antisticker && innerA.stickerMessage) {
-        try {
-          await sock.sendMessage(m.key.remoteJid, { delete: m.key })
-          await sock.sendMessage(m.key.remoteJid, { text: '🎨 Sticker eliminado por AntiSticker.' }, { quoted: m })
-        } catch (e) {}
-        return
-      }
-
-      if (global.antibots) {
-        try {
-          const meta = await sock.groupMetadata(m.key.remoteJid)
-          const p = meta.participants.find(x => x.id === senderA)
-          const nombre = (p && p.notify) || ''
-          if (/bot|BOT|Bot/.test(nombre)) {
-            await sock.groupParticipantsUpdate(m.key.remoteJid, [senderA], 'remove')
-            await sock.sendMessage(m.key.remoteJid, { text: '🤖 Bot expulsado: ' + nombre }, { quoted: m })
-            return
-          }
-        } catch (e) {}
-      }
-
-      if (global.antiestafas) {
-        const txt = innerA.conversation || (innerA.extendedTextMessage && innerA.extendedTextMessage.text) || (innerA.imageMessage && innerA.imageMessage.caption) || (innerA.videoMessage && innerA.videoMessage.caption) || ''
-        const patron = /bit\.ly|tinyurl|shorturl|adf\.ly|shorte\.st|cutt\.ly|rebrand\.ly|is\.gd|free.*robux|robux.*free|gana.*dinero|dinero.*facil|invertir.*garantizado|ganaste.*premio/i
-        if (patron.test(txt)) {
-          try {
-            await sock.sendMessage(m.key.remoteJid, { delete: m.key })
-            await sock.sendMessage(m.key.remoteJid, { text: '⚠️ Enlace sospechoso eliminado por AntiEstafas.' }, { quoted: m })
-          } catch (e) {}
-          return
-        }
-      }
-
-      if (global.antispam) {
-        if (!global.spamTracker) global.spamTracker = new Map()
-        const ahora = Date.now()
-        const ventana = 10000
-        const max = 5
-        if (!global.spamTracker.has(senderNumA)) global.spamTracker.set(senderNumA, [])
-        const ts = global.spamTracker.get(senderNumA).filter(t => ahora - t < ventana)
-        ts.push(ahora)
-        global.spamTracker.set(senderNumA, ts)
-        if (ts.length > max) {
-          try {
-            await sock.sendMessage(m.key.remoteJid, { delete: m.key })
-            await sock.sendMessage(m.key.remoteJid, {
-              text: '⚠️ @' + senderNumA + ' deja de spamear.',
-              mentions: [senderA]
-            }, { quoted: m })
-          } catch (e) {}
-          global.spamTracker.set(senderNumA, [])
-          return
-        }
-      }
-    }
-  } catch (e) {
-    console.log('[anti-*] Error:', e.message)
-  }
-  // --- FIN FILTROS ANTI-* ---
+  
 
     const m = messages[0]
     if (!m?.message) return
@@ -1479,7 +1393,8 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
 
 
 
-    case 'play': case 'play2': case 'spotify': case 'sp': {
+    
+    case 'play': case 'p': case 'play2': case 'spotify': case 'sp': {
       try {
         const query = cuerpo.slice(cmd.length).trim();
         if (!query) { await responder('Uso: #' + cmd + ' <nombre>'); break; }
@@ -1502,55 +1417,43 @@ sock.ev.on('messages.upsert', async ({ messages }) => {
         else await sock.sendMessage(jid, { text: txt }, { quoted: m });
 
         let bufferFinal = null;
-        
-        // API 1: PAXSENIX
+        let exito = false;
+
         try {
-           const res = await fetch('https://api.paxsenix.biz.id/dl/ytmp3?url=' + encodeURIComponent(url));
+           const controller = new AbortController();
+           const timeoutId = setTimeout(() => controller.abort(), 12000);
+           const res = await fetch('https://api.paxsenix.biz.id/dl/ytmp3?url=' + encodeURIComponent(url), { signal: controller.signal });
+           clearTimeout(timeoutId);
            const json = await res.json();
            if (json.status && json.result && json.result.download) {
                const r = await fetch(json.result.download);
                bufferFinal = Buffer.from(await r.arrayBuffer());
+               exito = true;
            }
-        } catch(e) { console.log('Fallo API 1 Paxsenix'); }
+        } catch(e) {}
 
-        // API 2: PRIMESAVE
-        if (!bufferFinal) {
-           try {
-             const downloader = require('primesave-dl');
-             const res = await downloader(url);
-             if (res.success && res.options) {
-               const opt = res.options.find(o => o.type === 'Audio');
-               if (opt && opt.url) { const r = await fetch(opt.url); bufferFinal = Buffer.from(await r.arrayBuffer()); }
-             }
-           } catch(e) { console.log('Fallo API 2 Primesave'); }
-        }
-
-        // API 3: YT-DLP
-        if (!bufferFinal) {
+        if (!exito) {
            try {
              const { exec } = require('child_process');
              const { promisify } = require('util');
              const execAsync = promisify(exec);
              const fs2 = require('fs');
              const p = '/tmp/aud_' + Date.now() + '.m4a';
-             await execAsync('yt-dlp --extractor-args "youtube:player_client=android" -f 140/bestaudio[ext=m4a]/bestaudio -o "' + p + '" "' + url + '"', {timeout: 40000});
-             if (fs2.existsSync(p)) { bufferFinal = fs2.readFileSync(p); fs2.unlinkSync(p); }
-           } catch(e) { console.log('Fallo API 3 yt-dlp'); }
+             const strUrl = typeof url === 'string' ? url : JSON.stringify(url);
+             await execAsync('yt-dlp --extractor-args "youtube:player_client=android" -f 140/bestaudio[ext=m4a]/bestaudio -o "' + p + '" "' + strUrl + '"', {timeout: 25000});
+             if (fs2.existsSync(p)) { bufferFinal = fs2.readFileSync(p); fs2.unlinkSync(p); exito = true; }
+           } catch(e) {}
         }
 
-        if (bufferFinal && bufferFinal.length > 5000) {
+        if (exito && bufferFinal && bufferFinal.length > 5000) {
           await sock.sendMessage(jid, { audio: bufferFinal, mimetype: 'audio/mp4' }, { quoted: m });
           try { await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }); } catch (e) {}
         } else {
-          await responder('❌ No se pudo descargar el audio (todos los servidores fallaron).');
+          await responder('❌ No se pudo descargar el audio.');
         }
       } catch (e) { console.log('Error play:', e.message); }
       break;
     }
-
-    // ==========================================
-    // DESCARGA DE VIDEO (MULTI-API RESCATE)
-    // ==========================================
     case 'playvideo': case 'video': case 'v': {
       try {
         const query = cuerpo.slice(cmd.length).trim();
